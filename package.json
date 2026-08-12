@@ -1,0 +1,174 @@
+{
+  "name": "tasksimply",
+  "displayName": "TaskSimply",
+  "description": "Plan Jira subtasks from a ticket and score them against local (and GitHub) code changes.",
+  "version": "0.0.4",
+  "publisher": "tasksimply",
+  "engines": {
+    "vscode": "^1.120.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:tasksimply.sidebar",
+    "onCommand:tasksimply.openPanel",
+    "onCommand:tasksimply.run",
+    "onCommand:tasksimply.copyResult",
+    "onCommand:tasksimply.setApiKey",
+    "onCommand:tasksimply.clearApiKey",
+    "onCommand:tasksimply.setJiraCredentials",
+    "onCommand:tasksimply.clearJiraCredentials",
+    "onCommand:tasksimply.setup"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "tasksimply.openPanel",
+        "title": "TaskSimply: Open Chat",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "tasksimply.run",
+        "title": "TaskSimply: Run on Ticket Input"
+      },
+      {
+        "command": "tasksimply.copyResult",
+        "title": "TaskSimply: Copy Last Result"
+      },
+      {
+        "command": "tasksimply.setApiKey",
+        "title": "TaskSimply: Set OpenAI API Key"
+      },
+      {
+        "command": "tasksimply.clearApiKey",
+        "title": "TaskSimply: Clear OpenAI API Key"
+      },
+      {
+        "command": "tasksimply.setJiraCredentials",
+        "title": "TaskSimply: Set Jira Credentials"
+      },
+      {
+        "command": "tasksimply.clearJiraCredentials",
+        "title": "TaskSimply: Clear Jira Credentials"
+      },
+      {
+        "command": "tasksimply.setup",
+        "title": "TaskSimply: Setup Credentials"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "tasksimply",
+          "title": "TaskSimply",
+          "icon": "media/tasksimply.svg"
+        }
+      ]
+    },
+    "views": {
+      "tasksimply": [
+        {
+          "type": "webview",
+          "id": "tasksimply.sidebar",
+          "name": "Chat",
+          "icon": "media/tasksimply.svg",
+          "visibility": "visible"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "tasksimply.openPanel",
+        "key": "ctrl+shift+j",
+        "mac": "cmd+shift+j"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "tasksimply.openPanel"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "tasksimply.openPanel",
+          "when": "view == tasksimply.sidebar",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "TaskSimply",
+      "properties": {
+        "tasksimply.openaiApiKey": {
+          "type": "string",
+          "default": "",
+          "description": "Optional. Prefer “TaskSimply: Set OpenAI API Key” (secure, all workspaces). Also accepts OPENAI_API_KEY from a workspace .env."
+        },
+        "tasksimply.openaiModel": {
+          "type": "string",
+          "default": "gpt-4o-mini",
+          "description": "OpenAI model used for planning and scoring."
+        },
+        "tasksimply.jiraBaseUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Jira Cloud base URL, e.g. https://your-org.atlassian.net"
+        },
+        "tasksimply.jiraEmail": {
+          "type": "string",
+          "default": "",
+          "description": "Atlassian account email for read-only Jira API access."
+        },
+        "tasksimply.jiraApiToken": {
+          "type": "string",
+          "default": "",
+          "description": "Atlassian API token for read-only Jira issue fetch."
+        },
+        "tasksimply.gitBaseBranch": {
+          "type": "string",
+          "default": "main",
+          "description": "Preferred base branch for local git compare (falls back to master)."
+        },
+        "tasksimply.enableGithubScan": {
+          "type": "boolean",
+          "default": true,
+          "description": "Optionally scan GitHub PR/compare via gh when available."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run package",
+    "compile": "npm run check-types && npm run lint && node esbuild.js",
+    "watch": "npm-run-all -p watch:*",
+    "watch:esbuild": "node esbuild.js --watch",
+    "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
+    "package": "npm run check-types && npm run lint && node esbuild.js --production",
+    "compile-tests": "tsc -p . --outDir out",
+    "watch-tests": "tsc -p . -w --outDir out",
+    "pretest": "npm run compile-tests && npm run compile && npm run lint",
+    "check-types": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "vscode-test"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "24.x",
+    "@types/vscode": "1.120.0",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.0.0",
+    "esbuild": "^0.28.1",
+    "eslint": "^10.5.0",
+    "npm-run-all": "^4.1.5",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.61.1"
+  },
+  "overrides": {
+    "diff": "^8.0.4",
+    "serialize-javascript": "^7.0.6"
+  }
+}
