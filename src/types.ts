@@ -61,10 +61,15 @@ export interface Subtask {
 	description: string;
 	where: string;
 	evidence: string;
+	/** Set after this subtask is created in Jira */
+	jiraKey?: string;
+	jiraUrl?: string;
 }
 
 export interface AnalysisResult {
 	ticketTitle: string;
+	/** Parent Jira issue key used for creating subtasks */
+	parentKey?: string;
 	subtasks: Subtask[];
 	coverage: {
 		complete: number;

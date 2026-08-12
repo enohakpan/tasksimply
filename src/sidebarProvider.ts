@@ -9,6 +9,7 @@ import { formatForJira, formatSubtask, formatSubtaskDescription, formatSubtaskTi
 import { collectGithubChanges } from './github';
 import { collectLocalChanges } from './gitLocal';
 import { extractJiraKey, getTicketContext } from './jira';
+import { createJiraSubtask } from './jiraWrite';
 import { searchRepoHints } from './repoSearch';
 import type { AnalysisResult } from './types';
 
@@ -25,6 +26,7 @@ type WebviewInbound =
 	| { type: 'send'; text: string }
 	| { type: 'copy' }
 	| { type: 'copySubtask'; index: number; messageId?: string; part?: 'title' | 'description' | 'full' }
+	| { type: 'createSubtask'; index: number; messageId?: string }
 	| { type: 'clear' };
 
 export class SidebarProvider implements vscode.WebviewViewProvider {
@@ -141,6 +143,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 						message.part ?? 'title'
 					);
 					break;
+				case 'createSubtask':
+					await this.createSubtaskInJira(message.index, message.messageId);
+					break;
 				case 'clear':
 					await this.clearChat();
 					break;
@@ -195,6 +200,104 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 
 		await vscode.env.clipboard.writeText(text);
 		vscode.window.showInformationMessage(`TaskSimply: copied ${label}.`);
+	}
+
+	async createSubtaskInJira(index: number, messageId?: string): Promise<void> {
+		let result = this.lastResult;
+		let messageIndex = -1;
+		if (messageId) {
+			messageIndex = this.messages.findIndex((m) => m.id === messageId && m.result);
+			if (messageIndex >= 0 && this.messages[messageIndex].result) {
+				result = this.messages[messageIndex].result;
+			}
+		}
+		if (!result) {
+			vscode.window.showWarningMessage('TaskSimply: no analysis result to create from.');
+			return;
+		}
+
+		const subtask = result.subtasks[index];
+		if (!subtask) {
+			vscode.window.showWarningMessage('TaskSimply: subtask not found.');
+			return;
+		}
+		if (subtask.jiraKey) {
+			vscode.window.showInformationMessage(
+				`TaskSimply: already created as ${subtask.jiraKey}.`
+			);
+			return;
+		}
+
+		const parentKey = result.parentKey;
+		if (!parentKey) {
+			vscode.window.showErrorMessage(
+				'TaskSimply: no parent Jira key. Open a ticket URL/key first, then create subtasks.'
+			);
+			return;
+		}
+
+		try {
+			const config = await loadConfig(this.context);
+			if (!(config.jiraBaseUrl && config.jiraEmail && config.jiraApiToken)) {
+				const choice = await vscode.window.showErrorMessage(
+					'Jira credentials are required to create subtasks.',
+					'Set Jira Credentials'
+				);
+				if (choice === 'Set Jira Credentials') {
+					await vscode.commands.executeCommand('tasksimply.setJiraCredentials');
+				}
+				return;
+			}
+
+			const created = await createJiraSubtask(config, parentKey, subtask);
+			subtask.jiraKey = created.key;
+			subtask.jiraUrl = created.browseUrl;
+
+			// Keep lastResult + matching chat message in sync
+			this.lastResult = result;
+			if (messageIndex >= 0) {
+				this.messages[messageIndex] = {
+					...this.messages[messageIndex],
+					result,
+					text: formatForJira(result),
+				};
+				this.post({ type: 'update', message: this.messages[messageIndex] });
+			} else {
+				this.post({
+					type: 'update',
+					message: {
+						id: 'result-sync',
+						role: 'assistant',
+						text: formatForJira(result),
+						at: Date.now(),
+						result,
+					},
+				});
+			}
+			await this.persist();
+
+			vscode.window.showInformationMessage(
+				`TaskSimply: created ${created.key} under ${parentKey}.`
+			);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			// Re-render so the tick button is usable again after a failed create
+			if (messageIndex >= 0) {
+				this.post({ type: 'update', message: this.messages[messageIndex] });
+			} else if (this.lastResult) {
+				this.post({
+					type: 'update',
+					message: {
+						id: 'result-sync',
+						role: 'assistant',
+						text: formatForJira(this.lastResult),
+						at: Date.now(),
+						result: this.lastResult,
+					},
+				});
+			}
+			vscode.window.showErrorMessage(`TaskSimply: ${message}`);
+		}
 	}
 
 	private post(message: Record<string, unknown>): void {
@@ -513,7 +616,32 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       color: var(--vscode-button-secondaryForeground); white-space: nowrap;
     }
     .copy-row {
-      display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;
+      display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; align-items: center;
+    }
+    .tick-one {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      width: 28px; height: 28px;
+      padding: 0;
+      cursor: pointer;
+      background: var(--vscode-button-secondaryBackground);
+      color: var(--vscode-button-secondaryForeground);
+      font-size: 14px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .tick-one:hover { filter: brightness(1.08); }
+    .tick-one.created {
+      background: color-mix(in srgb, #22c55e 30%, transparent);
+      border-color: color-mix(in srgb, #22c55e 55%, transparent);
+      color: #86efac;
+      cursor: default;
+    }
+    .tick-one:disabled { opacity: 0.55; cursor: default; }
+    .jira-created {
+      font-size: 11px; opacity: 0.85;
     }
     .meta-line {
       margin: 5px 0 0; font-size: 11.5px; line-height: 1.4; opacity: 0.92;
@@ -607,6 +735,15 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       }
       const items = (result.subtasks || []).map((st, index) => {
         const id = escapeHtml(msg.id);
+        const created = Boolean(st.jiraKey);
+        const tickLabel = created ? '✓' : '✓';
+        const tickTitle = created
+          ? ('Created as ' + (st.jiraKey || ''))
+          : 'Create this subtask in Jira';
+        const tickClass = 'tick-one' + (created ? ' created' : '');
+        const createdHtml = created
+          ? ('<span class="jira-created">' + escapeHtml(st.jiraKey || '') + '</span>')
+          : '';
         return (
           '<div class="subtask">' +
             '<div class="subtask-head">' +
@@ -619,6 +756,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
             '<div class="meta-line"><span class="label">Where:</span>' + escapeHtml(st.where || 'none found') + '</div>' +
             '<div class="meta-line"><span class="label">Evidence:</span>' + escapeHtml(st.evidence || 'none found') + '</div>' +
             '<div class="copy-row">' +
+              '<button class="' + tickClass + '" data-create-index="' + index + '" data-message-id="' + id + '" title="' + escapeHtml(tickTitle) + '"' + (created ? ' disabled' : '') + '>' + tickLabel + '</button>' +
+              createdHtml +
               '<button class="copy-one" data-copy-index="' + index + '" data-message-id="' + id + '" data-copy-part="title">Copy title</button>' +
               '<button class="copy-one" data-copy-index="' + index + '" data-message-id="' + id + '" data-copy-part="description">Copy description</button>' +
             '</div>' +
@@ -656,6 +795,15 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           const messageId = btn.getAttribute('data-message-id') || '';
           const part = btn.getAttribute('data-copy-part') || 'title';
           vscode.postMessage({ type: 'copySubtask', index, messageId, part });
+        });
+      });
+      thread.querySelectorAll('[data-create-index]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (btn.disabled) return;
+          const index = Number(btn.getAttribute('data-create-index'));
+          const messageId = btn.getAttribute('data-message-id') || '';
+          btn.disabled = true;
+          vscode.postMessage({ type: 'createSubtask', index, messageId });
         });
       });
       const all = document.getElementById('copyAllInline');

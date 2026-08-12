@@ -2,7 +2,7 @@
   "name": "tasksimply",
   "displayName": "TaskSimply",
   "description": "Plan Jira subtasks from a ticket and score them against local (and GitHub) code changes.",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "publisher": "tasksimply",
   "engines": {
     "vscode": "^1.120.0"

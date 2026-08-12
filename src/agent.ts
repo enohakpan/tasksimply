@@ -140,6 +140,7 @@ function coerceResult(parsed: AgentJson, ticket: TicketContext): AnalysisResult 
 	return {
 		ticketTitle:
 			(parsed.ticketTitle ?? ticket.summary).trim() || ticket.summary,
+		parentKey: ticket.key,
 		subtasks,
 		coverage: {
 			complete,
