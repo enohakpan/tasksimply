@@ -1,0 +1,124 @@
+{
+  "workspaceRoot": "C:/Users/USER/eassist",
+  "tickets": [
+    {
+      "key": "INT-2210",
+      "confidence": "high",
+      "source": "user review + implementation set",
+      "mustIncludeWhere": [
+        { "id": "tickets-controller", "pathIncludes": "tickets/controller.ts" },
+        { "id": "flow-controller", "pathIncludes": "flow/controller.ts" },
+        { "id": "pearl-create-modal", "pathIncludes": "CreateFlowOptionModal" },
+        { "id": "pearl-update-modal", "pathIncludes": "UpdateFlowOptionModal" },
+        { "id": "ops-seed", "pathIncludes": "markNewClientLaunchNcot" }
+      ],
+      "niceToHaveWhere": [
+        { "id": "ncot-helper", "pathIncludes": "ncotAssignment.ts" },
+        { "id": "flow-slice", "pathIncludes": "updateFlowOptionSlice" },
+        { "id": "flow-type", "pathIncludes": "flowType" }
+      ],
+      "mustRejectWhere": [
+        "VersionContainer",
+        "ticketBoardSlice",
+        "reporting-validation",
+        "oracle-backend",
+        "oracle-frontend"
+      ],
+      "statusRules": [
+        {
+          "id": "seed-partial",
+          "whenWhereIncludes": "markNewClientLaunchNcot",
+          "allowed": ["partial", "incomplete"]
+        },
+        {
+          "id": "no-seed-as-menu",
+          "forbid": "subtask about New Client Launch menu/runtime must not Where the seed script"
+        }
+      ],
+      "notes": "create/menu → tickets/controller; persist → flow/controller; UI → Pearl Force NCOT modals; seed = ops/partial."
+    },
+    {
+      "key": "OR-497",
+      "confidence": "high",
+      "source": "user review — feature not on main/remotes",
+      "mustIncludeWhere": [
+        { "id": "card-ui", "pathIncludes": "Card.jsx" },
+        { "id": "pipeline", "pathIncludes": "new-sc-service.js" }
+      ],
+      "mustRejectWhere": [
+        "reporting-new-sc-service",
+        "seed-tasks-team-roster",
+        "NewScCardsListPage"
+      ],
+      "maxCompleted": 0,
+      "notes": "No onboarding day-count implementation yet. daysDiff>=121 aging ≠ feature. Incomplete on Card.jsx + new-sc-service."
+    },
+    {
+      "key": "OR-518",
+      "confidence": "high",
+      "source": "Jira AC + code (requiredTags/optionalTags)",
+      "mustIncludeWhere": [
+        { "id": "oyster-tag-api", "pathIncludes": "api/routes.ts" },
+        { "id": "oracle-job", "pathIncludes": "generate-copilot-weekly-report" }
+      ],
+      "niceToHaveWhere": [
+        { "id": "oyster-controller", "pathIncludes": "api/controller.ts" },
+        { "id": "email", "pathIncludes": "copilot-weekly-report-email" }
+      ],
+      "mustRejectWhere": [
+        "seed-tasks-team-roster",
+        "ncotAssignment",
+        "Card.jsx"
+      ],
+      "minCompletedOrPartial": 1,
+      "notes": "Subtag counts require Copilot|Companion main tags via requiredTags AND optionalTags."
+    },
+    {
+      "key": "OR-270",
+      "confidence": "high",
+      "source": "Jira subtasks + reporting-hd-service timeLogged",
+      "mustIncludeWhere": [
+        { "id": "hd-service", "pathIncludes": "reporting-hd-service.js" }
+      ],
+      "niceToHaveWhere": [
+        { "id": "format-duration", "pathIncludes": "format-duration" },
+        { "id": "oyster-timelog", "pathIncludes": "timeLog" },
+        { "id": "oyster-reporting", "pathIncludes": "reporting/controller" }
+      ],
+      "mustRejectWhere": [
+        "reporting-new-sc-service",
+        "seed-tasks-team-roster",
+        "Card.jsx",
+        "ncotAssignment"
+      ],
+      "minCompletedOrPartial": 1,
+      "notes": "HD weekly time logged for date range — Oracle reporting-hd-service + Oyster time stats."
+    },
+    {
+      "key": "INT-2154",
+      "confidence": "medium",
+      "source": "Jira AC — Pearl render path (BotMessage/UserMessage stripHtml)",
+      "mustIncludeWhere": [
+        { "id": "pearl-render", "pathIncludes": "pearl:" }
+      ],
+      "anyOfWhere": [
+        ["BotMessage", "UserMessage", "TicketFullPreview", "selectedTicket"]
+      ],
+      "niceToHaveWhere": [
+        { "id": "bot-message", "pathIncludes": "BotMessage" },
+        { "id": "user-message", "pathIncludes": "UserMessage" },
+        { "id": "ticket-preview", "pathIncludes": "TicketFullPreview" }
+      ],
+      "mustRejectWhere": [
+        "tickets/controller.ts",
+        "ncotAssignment",
+        "markNewClientLaunchNcot",
+        "reporting-new-sc-service",
+        "seed-tasks-team-roster",
+        "CopilotWeekly"
+      ],
+      "maxCompleted": 0,
+      "notes": "Raw HTML in Admin ticket body → Pearl message components. Do not complete on oyster tickets/controller adjacency."
+    }
+  ]
+}

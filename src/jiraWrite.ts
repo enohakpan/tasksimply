@@ -172,6 +172,67 @@ export interface CreatedJiraSubtask {
 	id: string;
 	self: string;
 	browseUrl: string;
+	assigneeEmail?: string;
+	assigneeAccountId?: string;
+}
+
+const accountIdCache = new Map<string, string>();
+
+async function resolveAccountIdByEmail(
+	config: TaskSimplyConfig
+): Promise<string | undefined> {
+	const email = config.jiraEmail.trim().toLowerCase();
+	if (!email) {
+		return undefined;
+	}
+	const cached = accountIdCache.get(email);
+	if (cached) {
+		return cached;
+	}
+
+	// Prefer exact email query; Jira Cloud returns accountId (not username)
+	const response = await jiraFetch(
+		config,
+		`/rest/api/3/user/search?query=${encodeURIComponent(email)}&maxResults=10`
+	);
+	if (!response.ok) {
+		return undefined;
+	}
+
+	const users = (await response.json()) as Array<{
+		accountId?: string;
+		emailAddress?: string;
+		displayName?: string;
+		active?: boolean;
+	}>;
+
+	const exact =
+		users.find(
+			(u) => (u.emailAddress ?? '').toLowerCase() === email && u.accountId
+		) ?? users.find((u) => u.accountId && u.active !== false);
+
+	if (!exact?.accountId) {
+		return undefined;
+	}
+
+	accountIdCache.set(email, exact.accountId);
+	return exact.accountId;
+}
+
+async function assignIssue(
+	config: TaskSimplyConfig,
+	issueKey: string,
+	accountId: string
+): Promise<boolean> {
+	const response = await jiraFetch(
+		config,
+		`/rest/api/3/issue/${encodeURIComponent(issueKey)}/assignee`,
+		{
+			method: 'PUT',
+			body: JSON.stringify({ accountId }),
+		}
+	);
+	return response.ok || response.status === 204;
 }
 
 export async function createJiraSubtask(
@@ -192,30 +253,76 @@ export async function createJiraSubtask(
 	const projectKey = projectKeyFromIssueKey(parent);
 	const issueType = await resolveSubtaskIssueTypeId(config, projectKey);
 	const description = textToAdf(buildSubtaskDescription(subtask));
+	const accountId = await resolveAccountIdByEmail(config);
+
+	const fields: Record<string, unknown> = {
+		project: { key: projectKey },
+		parent: { key: parent },
+		summary,
+		description,
+		issuetype: { id: issueType.id },
+	};
+	if (accountId) {
+		fields.assignee = { accountId };
+	}
 
 	const response = await jiraFetch(config, '/rest/api/3/issue', {
 		method: 'POST',
-		body: JSON.stringify({
-			fields: {
-				project: { key: projectKey },
-				parent: { key: parent },
-				summary,
-				description,
-				issuetype: { id: issueType.id },
-			},
-		}),
+		body: JSON.stringify({ fields }),
 	});
 
 	if (!response.ok) {
+		// Some projects disallow assignee on create — retry without it, then assign
 		const body = await response.text();
-		throw new Error(`Jira create failed (${response.status}): ${body.slice(0, 400)}`);
+		const assigneeBlocked =
+			Boolean(accountId) &&
+			(/assignee/i.test(body) || response.status === 400);
+
+		if (!assigneeBlocked) {
+			throw new Error(`Jira create failed (${response.status}): ${body.slice(0, 400)}`);
+		}
+
+		const retryFields = { ...fields };
+		delete retryFields.assignee;
+		const retry = await jiraFetch(config, '/rest/api/3/issue', {
+			method: 'POST',
+			body: JSON.stringify({ fields: retryFields }),
+		});
+		if (!retry.ok) {
+			const retryBody = await retry.text();
+			throw new Error(
+				`Jira create failed (${retry.status}): ${retryBody.slice(0, 400)}`
+			);
+		}
+
+		const created = (await retry.json()) as { id: string; key: string; self: string };
+		let assigned = false;
+		if (accountId) {
+			assigned = await assignIssue(config, created.key, accountId);
+		}
+		return {
+			id: created.id,
+			key: created.key,
+			self: created.self,
+			browseUrl: `${config.jiraBaseUrl}/browse/${created.key}`,
+			assigneeEmail: assigned ? config.jiraEmail : undefined,
+			assigneeAccountId: assigned ? accountId : undefined,
+		};
 	}
 
 	const data = (await response.json()) as { id: string; key: string; self: string };
+
+	// Ensure assignment even if create ignored assignee
+	if (accountId) {
+		await assignIssue(config, data.key, accountId);
+	}
+
 	return {
 		id: data.id,
 		key: data.key,
 		self: data.self,
 		browseUrl: `${config.jiraBaseUrl}/browse/${data.key}`,
+		assigneeEmail: accountId ? config.jiraEmail : undefined,
+		assigneeAccountId: accountId,
 	};
 }

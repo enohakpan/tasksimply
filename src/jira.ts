@@ -244,6 +244,22 @@ export async function getTicketContext(
 	};
 }
 
+export function looksLikeFreshTicketInput(input: string): boolean {
+	const trimmed = input.trim();
+	if (!trimmed) {
+		return false;
+	}
+	const key = extractJiraKey(trimmed);
+	if (key && looksLikeBareKey(trimmed, key)) {
+		return true;
+	}
+	const url = extractJiraUrl(trimmed);
+	if (url && /atlassian\.net/i.test(url)) {
+		return trimmed.replace(url, '').trim().length < 8;
+	}
+	return false;
+}
+
 function looksLikeBareKey(input: string, key: string): boolean {
 	return input.trim().toUpperCase() === key.toUpperCase();
 }

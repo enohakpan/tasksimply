@@ -2,7 +2,7 @@
   "name": "tasksimply",
   "displayName": "TaskSimply",
   "description": "Plan Jira subtasks from a ticket and score them against local (and GitHub) code changes.",
-  "version": "0.0.5",
+  "version": "0.1.0",
   "publisher": "tasksimply",
   "engines": {
     "vscode": "^1.120.0"
@@ -16,6 +16,7 @@
     "onCommand:tasksimply.openPanel",
     "onCommand:tasksimply.run",
     "onCommand:tasksimply.copyResult",
+    "onCommand:tasksimply.copyReport",
     "onCommand:tasksimply.setApiKey",
     "onCommand:tasksimply.clearApiKey",
     "onCommand:tasksimply.setJiraCredentials",
@@ -37,6 +38,10 @@
       {
         "command": "tasksimply.copyResult",
         "title": "TaskSimply: Copy Last Result"
+      },
+      {
+        "command": "tasksimply.copyReport",
+        "title": "TaskSimply: Copy Status Report"
       },
       {
         "command": "tasksimply.setApiKey",
@@ -110,8 +115,8 @@
         },
         "tasksimply.openaiModel": {
           "type": "string",
-          "default": "gpt-4o-mini",
-          "description": "OpenAI model used for planning and scoring."
+          "default": "gpt-4o",
+          "description": "OpenAI model used for planning and scoring. gpt-4o recommended for code audits; gpt-4o-mini is cheaper but less reliable."
         },
         "tasksimply.jiraBaseUrl": {
           "type": "string",
@@ -137,6 +142,11 @@
           "type": "boolean",
           "default": true,
           "description": "Optionally scan GitHub PR/compare via gh when available."
+        },
+        "tasksimply.reportReviewerName": {
+          "type": "string",
+          "default": "Luke",
+          "description": "Name used in the generated status-report greeting (Hello {name}…)."
         }
       }
     }
@@ -153,7 +163,8 @@
     "pretest": "npm run compile-tests && npm run compile && npm run lint",
     "check-types": "tsc --noEmit",
     "lint": "eslint src",
-    "test": "vscode-test"
+    "test": "vscode-test",
+    "eval:tickets": "tsx eval/run-eval.mts"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",

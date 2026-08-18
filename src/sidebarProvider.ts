@@ -8,10 +8,17 @@ import {
 import { formatForJira, formatSubtask, formatSubtaskDescription, formatSubtaskTitle } from './format';
 import { collectGithubChanges } from './github';
 import { collectLocalChanges } from './gitLocal';
-import { extractJiraKey, getTicketContext } from './jira';
+import { extractJiraKey, getTicketContext, looksLikeFreshTicketInput } from './jira';
 import { createJiraSubtask } from './jiraWrite';
-import { searchRepoHints } from './repoSearch';
-import type { AnalysisResult } from './types';
+import { applySubtaskStatus, attachReportIfComplete, formatCompletionReport, isWorkComplete } from './report';
+import { searchRepoHints, searchSymbolHits } from './repoSearch';
+import {
+	buildVerifiedPaths,
+	collectCompanionPaths,
+	collectRecentTouchedFiles,
+	filterEvidenceByPreference,
+} from './pathResolve';
+import type { AnalysisCorrection, AnalysisResult, EvidenceBundle, SubtaskStatus, TicketContext } from './types';
 
 interface ChatMessage {
 	id: string;
@@ -27,6 +34,13 @@ type WebviewInbound =
 	| { type: 'copy' }
 	| { type: 'copySubtask'; index: number; messageId?: string; part?: 'title' | 'description' | 'full' }
 	| { type: 'createSubtask'; index: number; messageId?: string }
+	| { type: 'copyReport'; messageId?: string }
+	| {
+			type: 'updateSubtaskStatus';
+			index: number;
+			status: SubtaskStatus;
+			messageId?: string;
+	  }
 	| { type: 'clear' };
 
 export class SidebarProvider implements vscode.WebviewViewProvider {
@@ -36,6 +50,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 	private panel?: vscode.WebviewPanel;
 	private lastResult?: AnalysisResult;
 	private lastFormatted = '';
+	private lastReportText = '';
+	private lastTicket?: TicketContext;
+	private lastEvidence?: EvidenceBundle;
 	private previousTitles: string[] = [];
 	private messages: ChatMessage[] = [];
 	private running = false;
@@ -51,6 +68,13 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 		);
 		this.lastResult = this.context.workspaceState.get<AnalysisResult | undefined>(
 			'tasksimply.lastResult'
+		);
+		this.lastReportText = this.context.workspaceState.get<string>(
+			'tasksimply.lastReport',
+			this.lastResult?.reportText ?? ''
+		);
+		this.lastTicket = this.context.workspaceState.get<TicketContext | undefined>(
+			'tasksimply.lastTicket'
 		);
 		this.previousTitles = this.context.workspaceState.get<string[]>(
 			'tasksimply.previousTitles',
@@ -127,6 +151,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 						type: 'restore',
 						messages: this.messages,
 						canCopy: Boolean(this.lastFormatted),
+						canCopyReport: this.canCopyReportNow(),
 						running: this.running,
 					});
 					break;
@@ -146,6 +171,16 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 				case 'createSubtask':
 					await this.createSubtaskInJira(message.index, message.messageId);
 					break;
+				case 'copyReport':
+					await this.copyReport(message.messageId);
+					break;
+				case 'updateSubtaskStatus':
+					await this.updateSubtaskStatus(
+						message.index,
+						message.status,
+						message.messageId
+					);
+					break;
 				case 'clear':
 					await this.clearChat();
 					break;
@@ -160,6 +195,90 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 		}
 		await vscode.env.clipboard.writeText(this.lastFormatted);
 		vscode.window.showInformationMessage('TaskSimply: copied all subtasks.');
+	}
+
+	async copyReport(messageId?: string): Promise<void> {
+		let result = this.lastResult;
+		if (messageId) {
+			const msg = this.messages.find((m) => m.id === messageId && m.result);
+			if (msg?.result) {
+				result = msg.result;
+			}
+		}
+		let text = result?.reportText || this.lastReportText;
+		if (result && !isWorkComplete(result)) {
+			vscode.window.showWarningMessage(
+				'TaskSimply: mark every subtask completed first — the status report is only generated when the work is complete.'
+			);
+			return;
+		}
+		if (result?.report && isWorkComplete(result)) {
+			const config = await loadConfig(this.context);
+			text = formatCompletionReport(result, config.reportReviewerName);
+		}
+		if (!text) {
+			vscode.window.showWarningMessage(
+				'TaskSimply: mark every subtask completed first — the status report is only generated when the work is complete.'
+			);
+			return;
+		}
+		await vscode.env.clipboard.writeText(text);
+		vscode.window.showInformationMessage('TaskSimply: copied status report.');
+	}
+
+	async updateSubtaskStatus(
+		index: number,
+		status: SubtaskStatus,
+		messageId?: string
+	): Promise<void> {
+		if (status !== 'completed' && status !== 'partial' && status !== 'incomplete') {
+			return;
+		}
+
+		let result = this.lastResult;
+		let messageIndex = -1;
+		if (messageId) {
+			messageIndex = this.messages.findIndex((m) => m.id === messageId && m.result);
+			if (messageIndex >= 0 && this.messages[messageIndex].result) {
+				result = this.messages[messageIndex].result;
+			}
+		}
+		if (!result?.subtasks[index]) {
+			vscode.window.showWarningMessage('TaskSimply: subtask not found.');
+			return;
+		}
+
+		const config = await loadConfig(this.context);
+		applySubtaskStatus(result, index, status, config.reportReviewerName);
+		if (isWorkComplete(result) && this.lastTicket) {
+			try {
+				result = await attachReportIfComplete(
+					this.lastTicket,
+					result,
+					this.lastEvidence ?? { local: [], github: [] },
+					config
+				);
+			} catch {
+				// Keep the fallback report from applySubtaskStatus.
+			}
+		}
+		this.syncResult(result, messageIndex);
+		await this.persist();
+		this.post({
+			type: 'update',
+			message:
+				messageIndex >= 0
+					? this.messages[messageIndex]
+					: {
+							id: 'result-sync',
+							role: 'assistant',
+							text: this.lastFormatted,
+							at: Date.now(),
+							result,
+						},
+			canCopy: true,
+			canCopyReport: this.canCopyReportNow(),
+		});
 	}
 
 	async copySubtask(
@@ -253,15 +372,13 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 			subtask.jiraKey = created.key;
 			subtask.jiraUrl = created.browseUrl;
 
-			// Keep lastResult + matching chat message in sync
-			this.lastResult = result;
+			this.syncResult(result, messageIndex);
 			if (messageIndex >= 0) {
-				this.messages[messageIndex] = {
-					...this.messages[messageIndex],
-					result,
-					text: formatForJira(result),
-				};
-				this.post({ type: 'update', message: this.messages[messageIndex] });
+				this.post({
+					type: 'update',
+					message: this.messages[messageIndex],
+					canCopyReport: this.canCopyReportNow(),
+				});
 			} else {
 				this.post({
 					type: 'update',
@@ -272,12 +389,16 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 						at: Date.now(),
 						result,
 					},
+					canCopyReport: this.canCopyReportNow(),
 				});
 			}
 			await this.persist();
 
+			const assignedTo = created.assigneeEmail
+				? ` Assigned to ${created.assigneeEmail}.`
+				: '';
 			vscode.window.showInformationMessage(
-				`TaskSimply: created ${created.key} under ${parentKey}.`
+				`TaskSimply: created ${created.key} under ${parentKey}.${assignedTo}`
 			);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -300,6 +421,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 		}
 	}
 
+	private canCopyReportNow(): boolean {
+		return Boolean(
+			this.lastReportText && this.lastResult && isWorkComplete(this.lastResult)
+		);
+	}
+
 	private post(message: Record<string, unknown>): void {
 		void this.view?.webview.postMessage(message);
 		void this.panel?.webview.postMessage(message);
@@ -309,10 +436,25 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 		await this.context.workspaceState.update('tasksimply.messages', this.messages);
 		await this.context.workspaceState.update('tasksimply.output', this.lastFormatted);
 		await this.context.workspaceState.update('tasksimply.lastResult', this.lastResult);
+		await this.context.workspaceState.update('tasksimply.lastReport', this.lastReportText);
+		await this.context.workspaceState.update('tasksimply.lastTicket', this.lastTicket);
 		await this.context.workspaceState.update(
 			'tasksimply.previousTitles',
 			this.previousTitles
 		);
+	}
+
+	private syncResult(result: AnalysisResult, messageIndex: number): void {
+		this.lastResult = result;
+		this.lastFormatted = formatForJira(result);
+		this.lastReportText = result.reportText ?? '';
+		if (messageIndex >= 0) {
+			this.messages[messageIndex] = {
+				...this.messages[messageIndex],
+				result,
+				text: this.lastFormatted,
+			};
+		}
 	}
 
 	private pushMessage(
@@ -338,9 +480,18 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 		this.messages = [];
 		this.lastFormatted = '';
 		this.lastResult = undefined;
+		this.lastReportText = '';
+		this.lastTicket = undefined;
+		this.lastEvidence = undefined;
 		this.previousTitles = [];
 		await this.persist();
-		this.post({ type: 'restore', messages: [], canCopy: false, running: false });
+		this.post({
+			type: 'restore',
+			messages: [],
+			canCopy: false,
+			canCopyReport: false,
+			running: false,
+		});
 	}
 
 	private async handleSend(raw: string): Promise<void> {
@@ -348,7 +499,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 		if (!text) {
 			this.post({
 				type: 'toast',
-				message: 'Paste a Jira URL or task description first.',
+				message: this.lastResult
+					? 'Reply with a correction, or paste a Jira URL / task description.'
+					: 'Paste a Jira URL or task description first.',
 			});
 			return;
 		}
@@ -364,11 +517,14 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 			message: this.messages[this.messages.length - 1],
 			running: true,
 			canCopy: Boolean(this.lastFormatted),
+			canCopyReport: this.canCopyReportNow(),
 		});
 
 		const statusId = this.pushMessage(
 			'system',
-			'Working… gathering ticket + scanning git evidence'
+			this.lastResult && this.lastTicket && !looksLikeFreshTicketInput(text)
+				? 'Working… applying your correction'
+				: 'Working… gathering ticket + scanning git evidence'
 		).id;
 		await this.persist();
 		this.post({
@@ -403,70 +559,133 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 				}
 			}
 
-			const maybeKey = extractJiraKey(text);
-			const looksLikeJiraLink = /atlassian\.net/i.test(text) || Boolean(maybeKey && text.trim() === maybeKey);
-			if (
-				looksLikeJiraLink &&
-				!(config.jiraBaseUrl && config.jiraEmail && config.jiraApiToken)
-			) {
-				const choice = await vscode.window.showErrorMessage(
-					'Jira credentials are required to fetch this ticket URL/key.',
-					'Set Jira Credentials'
-				);
-				if (choice === 'Set Jira Credentials') {
-					await vscode.commands.executeCommand('tasksimply.setJiraCredentials');
-					config = await loadConfig(this.context);
-				}
-			}
-
-			const ticket = await getTicketContext(text, config);
-			const lastKey = this.context.workspaceState.get<string>('tasksimply.lastTicketKey');
-			if (ticket.key && ticket.key !== lastKey) {
-				this.previousTitles = [];
-				await this.context.workspaceState.update(
-					'tasksimply.lastTicketKey',
-					ticket.key
-				);
-			}
-
-			const ticketBits = [
-				ticket.key,
-				ticket.status,
-				ticket.jiraFetched ? 'fetched from Jira' : undefined,
-			]
-				.filter(Boolean)
-				.join(' · ');
-			await updateStatus(
-				`Ticket ready${ticketBits ? ` (${ticketBits})` : ''}. Scanning local git…`
+			const isCorrection = Boolean(
+				this.lastResult && this.lastTicket && !looksLikeFreshTicketInput(text)
 			);
+			let ticket: TicketContext;
+			let correction: AnalysisCorrection | undefined;
+
+			if (isCorrection && this.lastTicket && this.lastResult) {
+				ticket = this.lastTicket;
+				correction = { message: text, previous: this.lastResult };
+				await updateStatus('Applying your correction against current evidence…');
+			} else {
+				const maybeKey = extractJiraKey(text);
+				const looksLikeJiraLink =
+					/atlassian\.net/i.test(text) || Boolean(maybeKey && text.trim() === maybeKey);
+				if (
+					looksLikeJiraLink &&
+					!(config.jiraBaseUrl && config.jiraEmail && config.jiraApiToken)
+				) {
+					const choice = await vscode.window.showErrorMessage(
+						'Jira credentials are required to fetch this ticket URL/key.',
+						'Set Jira Credentials'
+					);
+					if (choice === 'Set Jira Credentials') {
+						await vscode.commands.executeCommand('tasksimply.setJiraCredentials');
+						config = await loadConfig(this.context);
+					}
+				}
+
+				ticket = await getTicketContext(text, config);
+				const lastKey = this.context.workspaceState.get<string>('tasksimply.lastTicketKey');
+				if (ticket.key && ticket.key !== lastKey) {
+					this.previousTitles = [];
+					await this.context.workspaceState.update(
+						'tasksimply.lastTicketKey',
+						ticket.key
+					);
+				}
+
+				const ticketBits = [
+					ticket.key,
+					ticket.status,
+					ticket.jiraFetched ? 'fetched from Jira' : undefined,
+				]
+					.filter(Boolean)
+					.join(' · ');
+				await updateStatus(
+					`Ticket ready${ticketBits ? ` (${ticketBits})` : ''}. Scanning local git…`
+				);
+			}
 
 			const local = await collectLocalChanges(config.gitBaseBranch);
-			await updateStatus(`Found ${local.length} repo(s). Searching workspace files…`);
+			await updateStatus(
+				local.length > 0
+					? `Found ${local.length} git repo(s): ${local.map((r) => r.label).join(', ')}. Searching…`
+					: 'No nested git repos detected yet — searching workspace folders…'
+			);
 
 			const repoHints = await searchRepoHints(ticket);
 			await updateStatus(
-				`Found ${repoHints.length} candidate file(s). Looking up ticket commits…`
+				`Found ${repoHints.length} candidate file(s). Scanning symbols…`
 			);
 
-			const ticketCommits = await collectTicketCommits(ticket.key);
-			const fileSnippets = await collectFileSnippets(repoHints, 8);
+			const symbolHits = await searchSymbolHits(ticket);
 			await updateStatus(
-				`Ticket commits in ${ticketCommits.length} repo(s). Checking GitHub…`
+				`Found ${symbolHits.length} symbol hit(s). Checking recent git touches…`
+			);
+
+			const recentTouched = await collectRecentTouchedFiles(ticket);
+			const companions = await collectCompanionPaths(ticket);
+			const ticketCommits = await collectTicketCommits(ticket.key);
+			const fileSnippets = await collectFileSnippets(
+				repoHints,
+				ticket,
+				symbolHits,
+				14
+			);
+			await updateStatus(
+				`Verified recent touches: ${recentTouched.length}, companions: ${companions.length}. Checking GitHub…`
 			);
 
 			const github = await collectGithubChanges(local, config.enableGithubScan);
-			await updateStatus('Asking the agent to plan + locate + score subtasks…');
-
-			const result = await analyzeTask(
-				ticket,
-				{ local, github, repoHints, ticketCommits, fileSnippets },
-				config,
-				this.previousTitles
+			await updateStatus(
+				correction
+					? 'Asking the agent to revise subtasks from your correction…'
+					: 'Asking the agent to plan + locate + score subtasks…'
 			);
+
+			const rawEvidence = {
+				local,
+				github,
+				repoHints,
+				ticketCommits,
+				fileSnippets,
+				symbolHits,
+			};
+			const evidence = filterEvidenceByPreference(ticket, rawEvidence);
+			const verifiedPaths = buildVerifiedPaths(
+				ticket,
+				evidence,
+				recentTouched,
+				companions
+			);
+
+			let result = await analyzeTask(
+				ticket,
+				evidence,
+				config,
+				this.previousTitles,
+				verifiedPaths,
+				correction
+			);
+			result = preserveJiraKeys(correction?.previous ?? this.lastResult, result);
+			if (isWorkComplete(result)) {
+				await updateStatus('Work looks complete — writing your status report…');
+			}
+			try {
+				result = await attachReportIfComplete(ticket, result, evidence, config);
+			} catch {
+				// Subtasks still stand if report drafting fails.
+			}
 			const formatted = formatForJira(result);
 
+			this.lastTicket = ticket;
+			this.lastEvidence = evidence;
 			this.lastResult = result;
 			this.lastFormatted = formatted;
+			this.lastReportText = result.reportText ?? '';
 			this.previousTitles = result.subtasks.map((s) => s.title);
 
 			const idx = this.messages.findIndex((m) => m.id === statusId);
@@ -490,6 +709,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 				message: assistant,
 				running: false,
 				canCopy: true,
+				canCopyReport: this.canCopyReportNow(),
 			});
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -512,6 +732,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 				message: errMsg,
 				running: false,
 				canCopy: Boolean(this.lastFormatted),
+				canCopyReport: this.canCopyReportNow(),
 			});
 		}
 	}
@@ -536,10 +757,14 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       --radius: 10px;
       --user-bg: var(--vscode-button-background);
       --user-fg: var(--vscode-button-foreground);
-      --bot-bg: var(--vscode-editor-inactiveSelectionBackground, var(--vscode-input-background));
+      --bot-bg: var(--vscode-editorWidget-background, var(--vscode-sideBar-background, var(--vscode-editor-background)));
       --bot-fg: var(--vscode-foreground);
       --sys-fg: var(--vscode-descriptionForeground);
-      --border: var(--vscode-widget-border, var(--vscode-input-border, transparent));
+      /* Avoid VS Code accent/focus borders (often bright blue/cyan) */
+      --border: color-mix(in srgb, var(--vscode-foreground) 16%, transparent);
+      --border-strong: color-mix(in srgb, var(--vscode-foreground) 28%, transparent);
+      --chip-bg: var(--vscode-button-secondaryBackground, color-mix(in srgb, var(--vscode-foreground) 10%, transparent));
+      --chip-fg: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
     }
     * { box-sizing: border-box; }
     html, body {
@@ -589,6 +814,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     .result-card {
       align-self: stretch; background: var(--bot-bg); color: var(--bot-fg);
       border: 1px solid var(--border); border-radius: var(--radius); padding: 10px;
+      box-shadow: none;
     }
     .result-card h2 {
       margin: 0 0 10px; font-size: 13px; font-weight: 600; line-height: 1.35;
@@ -607,25 +833,64 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: 0.02em;
       padding: 1px 5px; border-radius: 4px; margin-right: 6px; vertical-align: middle;
     }
-    .status.completed { background: color-mix(in srgb, #22c55e 25%, transparent); color: #86efac; }
-    .status.partial { background: color-mix(in srgb, #eab308 25%, transparent); color: #fde047; }
-    .status.incomplete { background: color-mix(in srgb, #94a3b8 25%, transparent); color: #cbd5e1; }
+    .status.completed {
+      background: color-mix(in srgb, var(--vscode-testing-iconPassed, #3fb950) 22%, transparent);
+      color: var(--vscode-testing-iconPassed, #3fb950);
+    }
+    .status.partial {
+      background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #d29922) 22%, transparent);
+      color: var(--vscode-editorWarning-foreground, #d29922);
+    }
+    .status.incomplete {
+      background: color-mix(in srgb, var(--vscode-descriptionForeground) 18%, transparent);
+      color: var(--vscode-descriptionForeground);
+    }
+    .status-select {
+      border: 1px solid transparent;
+      cursor: pointer;
+      font-family: inherit;
+      max-width: 118px;
+    }
+    .status-select:hover { filter: brightness(1.08); }
+    .status-select:focus { outline: 1px solid var(--vscode-focusBorder); }
+    .status-edited {
+      font-size: 9px; font-weight: 600; letter-spacing: 0.02em;
+      opacity: 0.7; margin-left: 4px; text-transform: uppercase;
+    }
+    .report-block {
+      margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
+    }
+    .report-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      margin-bottom: 8px;
+    }
+    .report-block h3 {
+      margin: 0; font-size: 12px; font-weight: 600;
+    }
+    .report-text {
+      white-space: pre-wrap; word-break: break-word;
+      font-size: 12px; line-height: 1.45;
+      padding: 8px; border-radius: 8px;
+      border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
+    }
     .copy-one {
-      border: none; border-radius: 6px; padding: 4px 8px; font-size: 11px; cursor: pointer;
-      background: var(--vscode-button-secondaryBackground);
-      color: var(--vscode-button-secondaryForeground); white-space: nowrap;
+      border: 1px solid var(--border);
+      border-radius: 6px; padding: 4px 8px; font-size: 11px; cursor: pointer;
+      background: var(--chip-bg);
+      color: var(--chip-fg); white-space: nowrap;
     }
     .copy-row {
       display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; align-items: center;
     }
     .tick-one {
-      border: 1px solid var(--border);
+      border: 1px solid var(--border-strong);
       border-radius: 6px;
       width: 28px; height: 28px;
       padding: 0;
       cursor: pointer;
-      background: var(--vscode-button-secondaryBackground);
-      color: var(--vscode-button-secondaryForeground);
+      background: var(--chip-bg);
+      color: var(--chip-fg);
       font-size: 14px;
       line-height: 1;
       display: inline-flex;
@@ -634,9 +899,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     }
     .tick-one:hover { filter: brightness(1.08); }
     .tick-one.created {
-      background: color-mix(in srgb, #22c55e 30%, transparent);
-      border-color: color-mix(in srgb, #22c55e 55%, transparent);
-      color: #86efac;
+      background: color-mix(in srgb, var(--vscode-testing-iconPassed, #3fb950) 22%, transparent);
+      border-color: color-mix(in srgb, var(--vscode-testing-iconPassed, #3fb950) 45%, transparent);
+      color: var(--vscode-testing-iconPassed, #3fb950);
       cursor: default;
     }
     .tick-one:disabled { opacity: 0.55; cursor: default; }
@@ -680,13 +945,14 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       <div class="title">TaskSimply</div>
       <div class="spacer"></div>
       <button id="copyBtn" title="Copy all subtasks" disabled>Copy all</button>
+      <button id="copyReportBtn" title="Copy status report" disabled>Copy report</button>
       <button id="clearBtn" title="Clear chat">Clear</button>
     </header>
     <div id="thread"></div>
     <div class="composer">
-      <textarea id="input" placeholder="Paste a Jira URL or describe the task…"></textarea>
+      <textarea id="input" placeholder="Paste a Jira URL, or reply with a correction…"></textarea>
       <button id="sendBtn">Send</button>
-      <div class="hint">Enter to send · Shift+Enter for newline · searches your repos for likely file locations</div>
+      <div class="hint">Enter to send · Shift+Enter for newline · reply after a result to correct subtasks or statuses</div>
     </div>
   </div>
   <script nonce="${nonce}">
@@ -695,6 +961,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     const input = document.getElementById('input');
     const sendBtn = document.getElementById('sendBtn');
     const copyBtn = document.getElementById('copyBtn');
+    const copyReportBtn = document.getElementById('copyReportBtn');
     const clearBtn = document.getElementById('clearBtn');
     let running = false;
     let messages = [];
@@ -714,7 +981,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     }
 
     function renderEmpty() {
-      thread.innerHTML = '<div class="empty"><strong>Chat with TaskSimply</strong>Paste a Jira ticket URL or task description. I’ll break it into subtasks, search your repos for where to change things, and let you copy each one.</div>';
+      thread.innerHTML = '<div class="empty"><strong>Chat with TaskSimply</strong>Paste a Jira ticket URL or task description. I’ll break it into subtasks and score them. Change a status yourself, or reply in chat if a subtask is wrong — the status report only appears once everything is completed.</div>';
     }
 
     function statusClass(status) {
@@ -724,8 +991,36 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       return 'incomplete';
     }
 
-    function statusLabel(status) {
-      return statusClass(status).toUpperCase();
+    function statusSelectHtml(st, index, messageId) {
+      const current = statusClass(st.status);
+      const options = ['completed', 'partial', 'incomplete'].map((s) => {
+        const selected = s === current ? ' selected' : '';
+        return '<option value="' + s + '"' + selected + '>' + s.toUpperCase() + '</option>';
+      }).join('');
+      const edited = st.statusSource === 'user'
+        ? '<span class="status-edited" title="You changed this status">edited</span>'
+        : '';
+      return (
+        '<select class="status status-select ' + current + '" data-status-index="' + index +
+        '" data-message-id="' + escapeHtml(messageId) + '" title="Change status">' +
+        options + '</select>' + edited
+      );
+    }
+
+    function reportHtml(result, messageId) {
+      const coverage = result.coverage || {};
+      const complete = coverage.total > 0 && coverage.complete === coverage.total;
+      const text = complete ? (result.reportText || '') : '';
+      if (!text) return '';
+      return (
+        '<div class="report-block">' +
+          '<div class="report-head">' +
+            '<h3>Status report</h3>' +
+            '<button class="copy-one" data-copy-report="1" data-message-id="' + escapeHtml(messageId) + '">Copy report</button>' +
+          '</div>' +
+          '<div class="report-text">' + escapeHtml(text) + '</div>' +
+        '</div>'
+      );
     }
 
     function resultHtml(msg) {
@@ -748,7 +1043,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           '<div class="subtask">' +
             '<div class="subtask-head">' +
               '<div class="subtask-title">' +
-                '<span class="status ' + statusClass(st.status) + '">' + statusLabel(st.status) + '</span>' +
+                statusSelectHtml(st, index, msg.id) +
                 escapeHtml((index + 1) + '. ' + (st.title || '')) +
               '</div>' +
             '</div>' +
@@ -775,6 +1070,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
             '<button class="chip-btn" id="copyAllInline">Copy all</button>' +
           '</div>' +
           (result.notes ? '<div class="meta-line"><span class="label">Notes:</span>' + escapeHtml(result.notes) + '</div>' : '') +
+          reportHtml(result, msg.id) +
         '</div>'
       );
     }
@@ -804,6 +1100,19 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           const messageId = btn.getAttribute('data-message-id') || '';
           btn.disabled = true;
           vscode.postMessage({ type: 'createSubtask', index, messageId });
+        });
+      });
+      thread.querySelectorAll('[data-status-index]').forEach((el) => {
+        el.addEventListener('change', () => {
+          const index = Number(el.getAttribute('data-status-index'));
+          const messageId = el.getAttribute('data-message-id') || '';
+          vscode.postMessage({ type: 'updateSubtaskStatus', index, messageId, status: el.value });
+        });
+      });
+      thread.querySelectorAll('[data-copy-report]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const messageId = btn.getAttribute('data-message-id') || '';
+          vscode.postMessage({ type: 'copyReport', messageId });
         });
       });
       const all = document.getElementById('copyAllInline');
@@ -839,6 +1148,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 
     sendBtn.addEventListener('click', send);
     copyBtn.addEventListener('click', () => vscode.postMessage({ type: 'copy' }));
+    copyReportBtn.addEventListener('click', () => vscode.postMessage({ type: 'copyReport' }));
     clearBtn.addEventListener('click', () => vscode.postMessage({ type: 'clear' }));
     input.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey) {
@@ -852,6 +1162,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       if (msg.type === 'restore') {
         messages = msg.messages || [];
         copyBtn.disabled = !msg.canCopy;
+        copyReportBtn.disabled = !msg.canCopyReport;
         setRunning(Boolean(msg.running));
         renderAll();
         return;
@@ -860,6 +1171,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         if (msg.message) upsertMessage(msg.message);
         if (typeof msg.running === 'boolean') setRunning(msg.running);
         if (typeof msg.canCopy === 'boolean') copyBtn.disabled = !msg.canCopy;
+        if (typeof msg.canCopyReport === 'boolean') copyReportBtn.disabled = !msg.canCopyReport;
         return;
       }
       if (msg.type === 'toast') {
@@ -873,6 +1185,30 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 </body>
 </html>`;
 	}
+}
+
+function preserveJiraKeys(
+	previous: AnalysisResult | undefined,
+	next: AnalysisResult
+): AnalysisResult {
+	if (!previous) {
+		return next;
+	}
+	for (const subtask of next.subtasks) {
+		if (subtask.jiraKey) {
+			continue;
+		}
+		const match = previous.subtasks.find(
+			(item) =>
+				Boolean(item.jiraKey) &&
+				item.title.trim().toLowerCase() === subtask.title.trim().toLowerCase()
+		);
+		if (match) {
+			subtask.jiraKey = match.jiraKey;
+			subtask.jiraUrl = match.jiraUrl;
+		}
+	}
+	return next;
 }
 
 function getNonce(): string {

@@ -62,6 +62,8 @@ async function summarizeGithubForRepo(
 			return {
 				label: repo.label,
 				available: true,
+				prUrl: parsed.url,
+				prTitle: parsed.title,
 				summary: [
 					`PR: ${parsed.title ?? '(untitled)'} (${parsed.state ?? 'unknown'})`,
 					`URL: ${parsed.url ?? ''}`,

@@ -1,0 +1,37 @@
+[
+  {
+    "key": "INT-2154",
+    "summary": "Incoming Admin tickets displaying raw HTML code instead of plain text",
+    "status": "In Dev",
+    "issueType": "Bug",
+    "description": "DescriptionIncoming Admin tickets are failing to parse/render correctly in Pearl, displaying unrendered raw HTML code in the ticket body instead of formatted plain text. This is a systemic issue affecting 100% of newly submitted incoming Admin tickets (suspected to be office cancellations), leaving the team unable to read or action critical requests.Steps to ReproduceLog into Pearl as an Admin user.Navigate to the Admin Tickets queue (incoming).Open any newly submitted Admin ticket (e.g., #185597).Inspect the ticket body/description section.Expected ResultThe ticket body renders properly sanitized, human-readable plain text or formatted HTML.Actual ResultThe ticket body renders raw, unparsed HTML tags (e.g., <div>, <p>, <span>), making the text unreadable.Frequency100% (Reproducible on all incoming Admin tickets across the board)**This issue was worked on before by a previous innovator in Jira ticket  but remains an issue, currently."
+  },
+  {
+    "key": "INT-2210",
+    "summary": "Automate tagging/assignment of Pearl tickets to the NOI/NCOT team based on NCOT intake logic and \"New Client Launch\" menu selection",
+    "status": "To Do",
+    "issueType": "Story",
+    "description": "Component/Product: PearlReporter: Montana Nicolaus (montana.nicolaus@eassist.me)DescriptionCurrently, incoming NCOT-related tickets and \"New Client Launch\" requests are not consistently categorized under the NOI/NCOT team, leading to reporting discrepancies.This update introduces automated tagging/assignment logic to ensure all relevant Pearl tickets are automatically assigned/tagged to the NOI/NCOT team upon creation, improving reporting accuracy across IT Leadership metrics.**Keep all labels as NCOT (since New Pearl uses that terminology as well.) So all NOI/NCOT/New Client Launch tickets will go to NCOT bay in pearl.eassist.me. Business Value & ROIExpected Benefit: Enhanced reporting accuracy and ticket routing visibility.Estimated ROI: < 1 month.Acceptance CriteriaGherkinScenario 1: Ticket created via existing NCOT intake logic\n  Given a user submits a ticket in Pearl that triggers existing NCOT bay logic\n  When the ticket is created\n  Then the system should automatically set the team field/tag to \"NCOT\"\n\nScenario 2: User selects \"New Client Launch\" menu option\n  Given a user creates a new intake ticket in Pearl\n  When the user selects the \"New Client Launch\" menu option\n  Then the system should automatically set the team field/tag to \"NCOT\"\n\nExisting Jira subtasks:\n- INT-2212: Discovery\n- INT-2211: Implement automatic NCOT team assignment/tagging on ticket creation\n- INT-2246: Implement NCOT team assignment logic for New Client Launch tickets\n- INT-2236: Ensure consistent tagging for NCOT-related tickets"
+  },
+  {
+    "key": "OR-518",
+    "summary": "Copilot Weekly Ticket Report: Subtags are being aggregated without requiring main tag association",
+    "status": "Ready for Release",
+    "issueType": "Bug",
+    "description": "Issue SummaryThe Copilot Weekly Ticket Report is incorrectly including tickets that possess a specified subtag but lack the corresponding main tag (Copilot or Companion). Subtags should only be included in the report metrics when present in combination with one of the primary tags.Description & ImpactContext: In the weekly report generated for the period 7/20/2026 to 7/27/2026, the system reported 37 occurrences under the Office Cancellation subtag and 12 occurrences under the Open Dental subtag.Root Cause Analysis: The report query currently checks for the presence of subtags in isolation (e.g., tag IN ('Office Cancellation', 'Open Dental')), causing global ticket counts for those subtags to skew the metrics upward.Impact: Inaccurate ticket metrics are sent to stakeholders via the weekly email report.Expected vs. Actual BehaviorExpected Behavior: A ticket should only be counted under a subtag in the report if it satisfies BOTH conditions:Has the main tag: Copilot OR Companion ANDHas the specific subtag (e.g., Office Cancellation or Open Dental).Actual Behavior: The query pulls ALL tickets containing the subtag, regardless of whether the Copilot or Companion main tag is attached.Steps to ReproduceIdentify a ticket created within the reporting period (e.g., 7/20/2026 – 7/27/2026) that contains the subtag Office Cancellation or Open Dental, but does NOT have the Copilot or Companion tag.Trigger or run the Copilot Weekly Ticket Report for that period.Observe that the ticket is incorrectly included in the subtag tally within the generated email report.Acceptance Criteria[ ] Update the report data fetching/query logic so that subtag counts require an explicit AND relationship with the primary tags (Copilot or Companion).[ ] Logical Filter Rule: (Main Tag = 'Copilot' OR Main Tag = 'Companion') AND Subtag = '[Subtag Name]'.[ ] Re-run the report for the 7/20/2026 – 7/27/2026 period to verify that Office Cancellation and Open Dental totals correctly reflect only main-tagged tickets.\n\nExisting Jira subtasks:\n- OR-519: Discovery\n- OR-520: Enhance Oyster to require primary tags and support optional tags\n- OR-521: Update Copilot Weekly Report Oyster client to send requiredTags / optionalTags"
+  },
+  {
+    "key": "OR-270",
+    "summary": "Ticket Time Field (Oracle)",
+    "status": "IN CODE REVIEW",
+    "issueType": "Story",
+    "description": "Oracle Reporting:When HD leads define a specific date range (default 1 week,) the total amount of time a tech logged in all tickets will be reported. (Example: Tech name1 logged 37 hours & 40 minutes during date range 3/9/26-3/13/26) Notes: there will be integrations with Oracle Reference:\n\nExisting Jira subtasks:\n- OR-408: Discovery \n- OR-409: Fix Oyster time-stats response parsing\n- OR-410: Add date range to HD weekly stats \n- OR-411: Add Time Logged to HD weekly stats table\n- OR-412: Add time logged to HD dept query\n- OR-413: Add time logged to HD individual query"
+  },
+  {
+    "key": "OR-497",
+    "summary": "Display onboarding day count on New SC Oracle Cards",
+    "status": "In Progress",
+    "issueType": "Story",
+    "description": "Description:As a New SC Team Member,I want to see the number of days a prospective SC has been in onboarding directly on and within their Oracle card at oracle.eassist.me/scCards,So that I can easily track onboarding duration and quickly identify candidates who may need follow-up or additional support.Acceptance Criteria:[ ] Day Count Tracking:The counter begins automatically at Day 0 when the SC is marked Ready to Hire status in the HUB.The count increments by +1 every 24 hours (at 00:00 UTC / local time zone specified by business rules).The counter continues incrementing as long as the prospective SC remains in active onboarding.[ ] UI Display (oracle.eassist.me/scCards):Each prospective SC Oracle card displays a visible indicator/badge showing the current onboarding day count (e.g., \"Days in Onboarding: X\" or \"Day X\").The badge location is consistent across all cards on the board.[ ] Edge Cases & Logic:If a card is archived, completed, or moved out of the onboarding pipeline, the counter stops or hides as per pipeline rules.Cards created historical/prior to this release should either calculate based on created_at timestamp or default gracefully."
+  }
+]

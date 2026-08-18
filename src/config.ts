@@ -75,7 +75,7 @@ export async function loadConfig(
 			env.OPENAI_API_KEY,
 			process.env.OPENAI_API_KEY
 		),
-		openaiModel: firstNonEmpty(cfg.get<string>('openaiModel'), 'gpt-4o-mini'),
+		openaiModel: firstNonEmpty(cfg.get<string>('openaiModel'), 'gpt-4o'),
 		jiraBaseUrl: firstNonEmpty(
 			storedBase,
 			cfg.get<string>('jiraBaseUrl'),
@@ -101,6 +101,12 @@ export async function loadConfig(
 			'main'
 		),
 		enableGithubScan: cfg.get<boolean>('enableGithubScan', true),
+		reportReviewerName: firstNonEmpty(
+			cfg.get<string>('reportReviewerName'),
+			env.REPORT_REVIEWER_NAME,
+			process.env.REPORT_REVIEWER_NAME,
+			'Luke'
+		),
 	};
 }
 

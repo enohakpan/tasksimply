@@ -36,6 +36,12 @@ export function activate(context: vscode.ExtensionContext) {
 	);
 
 	context.subscriptions.push(
+		vscode.commands.registerCommand('tasksimply.copyReport', async () => {
+			await sidebar.copyReport();
+		})
+	);
+
+	context.subscriptions.push(
 		vscode.commands.registerCommand('tasksimply.setApiKey', async () => {
 			await setOpenAiApiKey(context);
 		})

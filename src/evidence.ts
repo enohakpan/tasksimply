@@ -2,9 +2,14 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs';
 import * as path from 'path';
-import * as vscode from 'vscode';
-import type { FileSnippet, TicketCommitHit, TicketContext } from './types';
-import type { RepoFileHint } from './repoSearch';
+import type {
+	FileSnippet,
+	SymbolHit,
+	TicketCommitHit,
+	TicketContext,
+} from './types';
+import { discoverWorkspaceGitRoots, getSearchRoots } from './gitLocal';
+import { extractSearchTerms, type RepoFileHint } from './repoSearch';
 
 const execFileAsync = promisify(execFile);
 
@@ -13,22 +18,9 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
 		cwd,
 		maxBuffer: 4 * 1024 * 1024,
 		windowsHide: true,
+		timeout: 10000,
 	});
 	return stdout.trim();
-}
-
-async function findGitRoot(startPath: string): Promise<string | undefined> {
-	let current = startPath;
-	while (true) {
-		if (fs.existsSync(path.join(current, '.git'))) {
-			return current;
-		}
-		const parent = path.dirname(current);
-		if (parent === current) {
-			return undefined;
-		}
-		current = parent;
-	}
 }
 
 export async function collectTicketCommits(
@@ -38,14 +30,10 @@ export async function collectTicketCommits(
 		return [];
 	}
 
-	const folders = vscode.workspace.workspaceFolders ?? [];
+	const roots = discoverWorkspaceGitRoots();
 	const hits: TicketCommitHit[] = [];
 
-	for (const folder of folders) {
-		const root = await findGitRoot(folder.uri.fsPath);
-		if (!root) {
-			continue;
-		}
+	for (const root of roots) {
 		const repo = path.basename(root);
 		try {
 			const log = await runGit(root, [
@@ -96,30 +84,95 @@ export async function collectTicketCommits(
 	return hits;
 }
 
+function centeredSnippet(
+	raw: string,
+	anchors: string[],
+	radius = 35
+): { snippet: string; anchorLine?: number } {
+	const lines = raw.split(/\r?\n/);
+	let bestIdx = -1;
+	const lowerAnchors = anchors.map((a) => a.toLowerCase()).filter(Boolean);
+
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i].toLowerCase();
+		if (lowerAnchors.some((a) => line.includes(a))) {
+			bestIdx = i;
+			break;
+		}
+	}
+
+	if (bestIdx < 0) {
+		// Fallback: first non-import dense block after imports
+		bestIdx = Math.min(40, Math.floor(lines.length / 5));
+	}
+
+	const start = Math.max(0, bestIdx - radius);
+	const end = Math.min(lines.length, bestIdx + radius);
+	const slice = lines.slice(start, end);
+	const numbered = slice.map((l, i) => `${start + i + 1}: ${l}`).join('\n');
+	return {
+		snippet: numbered.slice(0, 4500),
+		anchorLine: bestIdx + 1,
+	};
+}
+
 export async function collectFileSnippets(
 	hints: RepoFileHint[],
-	limit = 8
+	ticket: TicketContext,
+	symbolHits: SymbolHit[] = [],
+	limit = 14
 ): Promise<FileSnippet[]> {
-	const folders = vscode.workspace.workspaceFolders ?? [];
-	const byRepo = new Map(folders.map((f) => [path.basename(f.uri.fsPath), f]));
-	const snippets: FileSnippet[] = [];
+	const searchRoots = getSearchRoots();
+	const byRepo = new Map(searchRoots.map((r) => [r.label, r.rootPath]));
+	const { phrases, symbols, strongKeywords } = extractSearchTerms(ticket);
+	const anchors = [...phrases, ...symbols, ...strongKeywords].slice(0, 30);
 
-	for (const hint of hints.slice(0, limit)) {
-		const folder = byRepo.get(hint.repo);
-		if (!folder) {
+	const targets: Array<{ repo: string; relativePath: string; extraAnchors: string[] }> =
+		[];
+	const seen = new Set<string>();
+
+	const pushTarget = (repo: string, relativePath: string, extra: string[] = []) => {
+		const key = `${repo}::${relativePath.replace(/\\/g, '/')}`;
+		if (seen.has(key)) {
+			return;
+		}
+		seen.add(key);
+		targets.push({
+			repo,
+			relativePath: relativePath.replace(/\\/g, '/'),
+			extraAnchors: extra,
+		});
+	};
+
+	// Prefer symbol-hit files first
+	for (const hit of symbolHits.slice(0, 20)) {
+		pushTarget(hit.repo, hit.relativePath, [hit.symbol, hit.lineText]);
+	}
+	for (const hint of hints.slice(0, 25)) {
+		pushTarget(hint.repo, hint.relativePath);
+	}
+
+	const snippets: FileSnippet[] = [];
+	for (const target of targets.slice(0, limit)) {
+		const rootPath = byRepo.get(target.repo);
+		if (!rootPath) {
 			continue;
 		}
-		const full = path.join(folder.uri.fsPath, hint.relativePath);
+		const full = path.join(rootPath, target.relativePath);
 		try {
 			if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
 				continue;
 			}
 			const raw = fs.readFileSync(full, 'utf8');
-			const lines = raw.split(/\r?\n/).slice(0, 80).join('\n');
+			const { snippet, anchorLine } = centeredSnippet(raw, [
+				...target.extraAnchors,
+				...anchors,
+			]);
 			snippets.push({
-				repo: hint.repo,
-				relativePath: hint.relativePath,
-				snippet: lines.slice(0, 3500),
+				repo: target.repo,
+				relativePath: target.relativePath,
+				snippet,
+				anchorLine,
 			});
 		} catch {
 			// skip unreadable
@@ -153,10 +206,10 @@ export function formatFileSnippets(snippets: FileSnippet[]): string {
 		return 'No file snippets collected.';
 	}
 	return snippets
-		.map(
-			(s) =>
-				`## ${s.repo}: ${s.relativePath}\n\`\`\`\n${s.snippet}\n\`\`\``
-		)
+		.map((s) => {
+			const loc = s.anchorLine ? ` (around line ${s.anchorLine})` : '';
+			return `## ${s.repo}: ${s.relativePath}${loc}\n\`\`\`\n${s.snippet}\n\`\`\``;
+		})
 		.join('\n\n');
 }
 

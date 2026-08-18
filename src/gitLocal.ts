@@ -7,6 +7,19 @@ import type { RepoChangeSummary } from './types';
 
 const execFileAsync = promisify(execFile);
 
+const SKIP_DIR = new Set([
+	'node_modules',
+	'.git',
+	'dist',
+	'out',
+	'build',
+	'.next',
+	'coverage',
+	'.turbo',
+	'.cache',
+	'vendor',
+]);
+
 async function runGit(cwd: string, args: string[]): Promise<string> {
 	const { stdout } = await execFileAsync('git', args, {
 		cwd,
@@ -32,6 +45,98 @@ async function findGitRoot(startPath: string): Promise<string | undefined> {
 		}
 		current = parent;
 	}
+}
+
+/** Walk immediate children (and one more level) to find nested git repos. */
+function findNestedGitRoots(startPath: string, maxDepth = 2): string[] {
+	const found: string[] = [];
+
+	const walk = (dir: string, depth: number) => {
+		if (depth > maxDepth) {
+			return;
+		}
+		let entries: fs.Dirent[];
+		try {
+			entries = fs.readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+
+		if (fs.existsSync(path.join(dir, '.git'))) {
+			found.push(dir);
+			// Don't descend into a repo's internals looking for more roots
+			return;
+		}
+
+		if (depth === maxDepth) {
+			return;
+		}
+
+		for (const entry of entries) {
+			if (!entry.isDirectory()) {
+				continue;
+			}
+			if (SKIP_DIR.has(entry.name) || entry.name.startsWith('.')) {
+				continue;
+			}
+			walk(path.join(dir, entry.name), depth + 1);
+		}
+	};
+
+	walk(startPath, 0);
+	return found;
+}
+
+/**
+ * Discover git repos for the open workspace.
+ * Supports multi-root workspaces AND a parent folder (eassist) containing nested repos.
+ */
+export function discoverWorkspaceGitRoots(): string[] {
+	const folders = vscode.workspace.workspaceFolders ?? [];
+	const roots = new Set<string>();
+
+	for (const folder of folders) {
+		const start = folder.uri.fsPath;
+		// Prefer nested discovery first for umbrella folders like eassist
+		const nested = findNestedGitRoots(start, 2);
+		for (const root of nested) {
+			roots.add(root);
+		}
+
+		// Also accept the folder itself / parents if it's a git root
+		let current = start;
+		for (let i = 0; i < 3; i++) {
+			if (fs.existsSync(path.join(current, '.git'))) {
+				roots.add(current);
+				break;
+			}
+			const parent = path.dirname(current);
+			if (parent === current) {
+				break;
+			}
+			current = parent;
+		}
+	}
+
+	return [...roots];
+}
+
+export type SearchRoot = { label: string; rootPath: string };
+
+/** Roots to search: each nested git repo, or workspace folders as fallback. */
+export function getSearchRoots(): SearchRoot[] {
+	const gitRoots = discoverWorkspaceGitRoots();
+	if (gitRoots.length > 0) {
+		return gitRoots.map((rootPath) => ({
+			label: folderLabel(rootPath),
+			rootPath,
+		}));
+	}
+
+	return (vscode.workspace.workspaceFolders ?? []).map((folder) => ({
+		label: folderLabel(folder.uri.fsPath),
+		rootPath: folder.uri.fsPath,
+	}));
 }
 
 async function resolveBaseBranch(cwd: string, preferred: string): Promise<string> {
@@ -102,7 +207,6 @@ async function summarizeRepo(
 			changedFiles = [];
 		}
 
-		// Also include unstaged/untracked files from status
 		const statusFiles = status
 			.split(/\r?\n/)
 			.slice(1)
@@ -175,17 +279,9 @@ async function summarizeRepo(
 export async function collectLocalChanges(
 	preferredBaseBranch: string
 ): Promise<RepoChangeSummary[]> {
-	const folders = vscode.workspace.workspaceFolders ?? [];
-	if (folders.length === 0) {
+	const roots = discoverWorkspaceGitRoots();
+	if (roots.length === 0) {
 		return [];
-	}
-
-	const roots = new Set<string>();
-	for (const folder of folders) {
-		const gitRoot = await findGitRoot(folder.uri.fsPath);
-		if (gitRoot) {
-			roots.add(gitRoot);
-		}
 	}
 
 	const summaries: RepoChangeSummary[] = [];
@@ -226,3 +322,6 @@ export function formatLocalEvidence(local: RepoChangeSummary[]): string {
 		})
 		.join('\n\n');
 }
+
+// Keep helper available for callers that still want upward-only lookup
+export { findGitRoot };
